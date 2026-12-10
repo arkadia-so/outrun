@@ -26,7 +26,7 @@ export interface Verdict {
   readonly producedAt: string;
   readonly tier: Tier;
   readonly producer: { readonly commit: string; readonly runner: string; readonly image: string };
-  /** Ed25519 signature by the runner's host, outside the job's reach: not produced yet. */
+  /** Ed25519 signature (`ed25519:<base64>`) over canonical `outrun-verdict/v1` payload (`verdict-sign.ts`). */
   readonly sig?: string;
 }
 

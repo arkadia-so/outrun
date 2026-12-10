@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 // `outrun run <workflow>`: a GitHub Actions workflow run on outrun's VMs (Linux, or macOS for
-// `runs-on: outrun-macos-26`) against this tree, its
+// `runs-on: outrun-macos-26-5-vcpu-10gb`) against this tree, its
 // verdict and its logs in the terminal (outrun/README.md "outrun run"). The tree: HEAD with the
 // working tree's changes, untracked files included (or exactly a commit, `--ref`), sent as a patch on
 // the warm commit of the Minis, so GitHub never sees it. Each job runs as GitHub runs it (needs,
@@ -776,6 +776,6 @@ const handler = ({
 
 export const runCommand = Command.make("run", flags, handler).pipe(
   Command.withDescription(
-    "a GitHub Actions workflow on outrun's VMs (Linux, macOS for runs-on outrun-macos-26) against this tree (exit 0 passed, 1 failed, 2 refused, 3 not run)",
+    "a GitHub Actions workflow on outrun's VMs (Linux, macOS for runs-on outrun-macos-26-5-vcpu-10gb) against this tree (exit 0 passed, 1 failed, 2 refused, 3 not run)",
   ),
 );

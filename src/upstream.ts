@@ -2,7 +2,7 @@
 // records, read sets, `outrun nx-cache` and `bazel-cache`) goes through `request`, and it is gentle
 // with new connections, so a run does not depend on how the network handles a burst of SYNs.
 //
-// Measured on outrun-linux-arm64 (slirp NAT, ARK-25, 2026-11-05): a burst of new connections loses
+// Measured on outrun-ubuntu-24.04-arm-5-vcpu-10gb (slirp NAT, ARK-25, 2026-11-05): a burst of new connections loses
 // SYNs, and Linux resends a lost one after 1, 2, 4... 32 s. curl at 8 in parallel had no slow
 // connect, at 32 it had 48 of 600, at 64 75; Bun's fetch at 32, which also opens one socket per
 // address of the host (two A, two AAAA for cache.outrun.sh), took 73.7 s for what took 7.2 s with

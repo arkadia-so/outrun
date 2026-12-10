@@ -255,7 +255,7 @@ export type Os = "linux" | "macos";
 
 /**
  * The OS of a job's runs-on labels, or why outrun run cannot run it: outrun's macOS labels
- * (labels.ts: `outrun-macos-26`, its deprecated alias `outrun-macos`, their `-priority` and `-flex`
+ * (labels.ts: `outrun-macos-26-5-vcpu-10gb`, its deprecated alias `outrun-macos-26-5-vcpu-10gb`, their `-priority` and `-flex`
  * tiers) run on a macOS VM of the Mac CI's image, any other Mac, Windows or Xcode label is refused
  * (GitHub's `macos-15` names an image outrun does not have), and every other label runs on Linux.
  */
@@ -271,7 +271,7 @@ export const runsOnOf = (labels: Value): Os | { readonly refused: string } => {
   const own = list.map((label) => outrunLabel([label]));
   const macos = own.some((label) => label?.os === "macos");
   const other = list.find((label, i) => /mac|windows|xcode/i.test(label) && own[i]?.os !== "macos");
-  if (other) return { refused: `runs-on ${other}: outrun run runs Linux jobs and outrun-macos-26 ones only` };
+  if (other) return { refused: `runs-on ${other}: outrun run runs Linux jobs and outrun-macos-26-5-vcpu-10gb ones only` };
   return macos ? "macos" : "linux";
 };
 

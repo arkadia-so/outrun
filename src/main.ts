@@ -24,9 +24,6 @@ import { appendFile } from "node:fs/promises";
 //   outrun xcode-reads --trace-dir d --build unit [--run unit]... --out file
 //                                a traced xcodebuild's per-target read sets as each xcode test file's
 //                                observation, for `outrun test --trace`
-//   outrun check [--workers n] [--installation id]
-//                                HEAD's tree through the repository's .outrun/check.json on outrun's
-//                                Linux VMs: exit 0 passed, 1 failed, 3 not run there
 //   outrun report <run URL | id --repo owner/name> [--attempt n] [--json]
 //                                where a run's time went: its critical path, each job's pickup, setup,
 //                                work and post, its speed of light (GH_TOKEN or GITHUB_TOKEN)
@@ -44,11 +41,11 @@ import { Argument, CliError, Command, Flag } from "effect/cli";
 import pkg from "../package.json" with { type: "json" };
 import { BAZEL, buildCacheApp, NX } from "./build-cache.ts";
 import { githubOidc } from "./cache.ts";
-import { checkCommand } from "./check.ts";
 import { appKey, buildCacheEntry } from "./discover.ts";
 import { e2eEnvLines } from "./e2e-env.ts";
 import { blocking, keyUnits, lookupCommand, lookupVerdicts, plan, planCached, recordCommand, recordVerdicts, test } from "./engine.ts";
 import { CacheUnavailable, FileFailed, TestsFailed, UsageInvalid } from "./errors.ts";
+import { executorExpand, executorRun, type ExpandRequest, type RunRequest } from "./executor.ts";
 import * as Git from "./git.ts";
 import { mergeJunit, parseJunit } from "./junit.ts";
 import { hashedEnv, keyedEnv, machineFingerprint } from "./machine.ts";
@@ -170,7 +167,7 @@ const planCommand = Command.make(
         out: flags.out,
         e2e: flags.e2e,
         // An e2e runner costs its pickup and setup (browsers, a simulator) and runs one CLI at a time;
-        // 16 is the most macOS VMs one run takes of the fleet (outrun/alpha/README.md "End-to-end tests").
+        // 16 is the most macOS VMs one run takes of the fleet (outrun/skills/outrun-alpha/README.md "End-to-end tests").
         runners: {
           max: Option.getOrElse(flags.maxRunners, () => (flags.e2e ? 16 : 8)),
           targetMs: Option.getOrElse(flags.target, () => (flags.e2e ? 300 : 120)) * 1000,
@@ -179,7 +176,11 @@ const planCommand = Command.make(
         },
       });
     }),
-).pipe(Command.withDescription("Look every unit up once, before any test job: how many runners the misses need, and which runs what"));
+).pipe(
+  Command.withDescription(
+    "Standalone test planner: look every unit up once, how many runners misses need, and which runs what (pairs best with Reqfile: https://reqfile.dev)",
+  ),
+);
 
 const recordCommandCommand = Command.make(
   "record",
@@ -497,8 +498,38 @@ const tierCommand = Command.make("tier").pipe(
   Command.withSubcommands([tierRestoreCommand, tierSaveCommand]),
 );
 
+const executorCommand = Command.make(
+  "executor",
+  {
+    verb: Argument.String("verb").pipe(Argument.withDescription("Reqfile executor verb: expand or run (JSON on stdin, JSONL on stdout)")),
+  },
+  ({ verb }) =>
+    Effect.gen(function* () {
+      const raw = yield* Effect.tryPromise({
+        try: () => Bun.stdin.text(),
+        catch: (e) => new FileFailed({ message: `stdin: ${e instanceof Error ? e.message : String(e)}` }),
+      });
+      const trimmed = raw.trim();
+      if (verb === "expand") {
+        const req = (trimmed ? JSON.parse(trimmed) : { tasks: [] }) as ExpandRequest;
+        const units = yield* executorExpand(req, process.cwd(), env);
+        for (const u of units) yield* Console.log(JSON.stringify(u));
+        return;
+      }
+      if (verb === "run") {
+        const req = (trimmed ? JSON.parse(trimmed) : { layer: "presubmit", units: [] }) as RunRequest;
+        const verdicts = yield* executorRun(req, process.cwd(), env);
+        for (const v of verdicts) yield* Console.log(JSON.stringify(v));
+        return;
+      }
+      return yield* Effect.fail(new UsageInvalid({ message: `unknown executor verb "${verb}": expected "expand" or "run"` }));
+    }),
+).pipe(Command.withDescription("Reqfile external executor (expand + run JSONL contract) with test-file-grain verdict caching"));
+
 const outrun = Command.make("outrun").pipe(
-  Command.withDescription("outrun's CI engine: test files as units, keyed by content, verdicts cached, misses batched and balanced across runners"),
+  Command.withDescription(
+    "outrun's CI compute & runner CLI: works standalone, and pairs best with Reqfile (https://reqfile.dev) for change-impact planning and verification",
+  ),
   Command.withSubcommands([
     planCommand,
     testCommand,
@@ -513,7 +544,7 @@ const outrun = Command.make("outrun").pipe(
     e2eAppKeyCommand,
     tierCommand,
     verdictsCommand,
-    checkCommand,
+    executorCommand,
     runCommand,
     reportCommand,
   ]),
@@ -530,7 +561,6 @@ const main = Command.run(outrun, { version: pkg.version }).pipe(
     SpawnFailed: (e) => Console.error(`outrun: ${e.message}`).pipe(Effect.as(2)),
     FileFailed: (e) => Console.error(`outrun: ${e.message}`).pipe(Effect.as(2)),
     UsageInvalid: (e) => Console.error(`outrun: ${e.message}`).pipe(Effect.as(2)),
-    CheckFailed: () => Effect.succeed(1),
     RunFailed: () => Effect.succeed(1),
     RunRefused: (e) => Console.error(`outrun run: refused before anything ran:\n${e.message}`).pipe(Effect.as(2)),
     NotRun: (e) => Console.error(`outrun: not run on the fleet: ${e.message}`).pipe(Effect.as(3)),

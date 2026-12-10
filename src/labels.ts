@@ -1,12 +1,16 @@
 // outrun's `runs-on` labels, the one table (outrun/README.md "Jobs: labels, kinds and tiers"; the
 // control plane's kinds.ts, `outrun run` and `outrun check` all resolve a job's labels here).
 //
-// Named as GitHub's, Depot's and Blacksmith's are (Gabin, 2026-11-12): the image's OS and version,
-// `-arm` for arm64 (GitHub's `ubuntu-24.04-arm`), `-<vcpu>` for a size other than the default
-// (Depot's `-8`), the tier after it all (`-priority`, `-flex`). A new Ubuntu or macOS version is a
-// new label, never a silent image change behind an existing one. The versions are the images'
-// (checked 2026-11-12): Ubuntu 24.04 on x86_64 (infra/base-image, GitHub's ubuntu-24.04) and on
-// arm64 (mac/ci.json `linux.image`, noble), macOS 26 (mac/ci.json `baseImage`, macos-tahoe-xcode).
+// Named by the image and the size, both numbers always (Gabin, 2026-12-04: « aligne tout. Je veux toujours que ça
+// soit explicite dans le nom : on met le nombre de vCPU et le nombre de RAM »): the image's OS and version, `-arm` for
+// arm64 (GitHub's `ubuntu-24.04-arm`), then `-<N>-vcpu-<M>gb`, what a job sees inside its VM: N vCPU and M GiB of
+// memory (the class's MiB over 1,024, a whole number for every size). The tier comes after it all (`-priority`,
+// `-flex`). No name without its size and no alias (Gabin, 2026-12-04: « Enlève les alias », « supprime toutes les
+// anciennes étiquettes »): the names of before (`outrun`, `outrun-ubuntu-24.04`, `outrun-8cpu`, `outrun-linux-arm64`,
+// `outrun-macos`...) are no label of ours, and a job asking for one is not ours. The version is the image's, never
+// `latest`: a new Ubuntu or macOS version is a new label, never a silent image change behind an existing one (Ubuntu
+// 24.04 on x86_64, infra/base-image, and on arm64, mac/ci.json `linux.image`; macOS 26, mac/ci.json `baseImage`). The
+// control plane holds each name to its class (control-plane/src/kinds.ts `CLASS_OF`, kinds.test.ts).
 //
 // GitHub gives a job to any runner holding all its labels, so a job asks for one outrun label
 // alone (beside what GitHub adds by itself for its kind: `self-hosted`, the OS, the architecture),
@@ -28,30 +32,25 @@ export interface LabelRunner {
 }
 
 export const RUNNERS = [
-  // A slot of a Linux x86_64 machine, 4 vCPU (Depot's convention: the default size has no suffix).
-  { name: "outrun-ubuntu-24.04", os: "linux", arch: "x86_64" },
-  // A whole Linux x86_64 machine, 8 vCPU.
-  { name: "outrun-ubuntu-24.04-8", os: "linux", arch: "x86_64" },
-  // A Linux arm64 VM of its own on a Mini.
-  { name: "outrun-ubuntu-24.04-arm", os: "linux", arch: "arm64" },
-  // A macOS arm64 VM of its own on a Mini.
-  { name: "outrun-macos-26", os: "macos", arch: "arm64" },
+  // The standard size, one block of its host: a Linux x86_64 VM of 4 vCPU and 8 GB.
+  { name: "outrun-ubuntu-24.04-4-vcpu-8gb", os: "linux", arch: "x86_64" },
+  // A Linux x86_64 VM of 8 vCPU and 16 GB, KVM inside: two blocks.
+  { name: "outrun-ubuntu-24.04-8-vcpu-16gb", os: "linux", arch: "x86_64" },
+  // A Linux arm64 VM of 5 vCPU and 10 GB, two to a Mini (the default macOS size's shape).
+  { name: "outrun-ubuntu-24.04-arm-5-vcpu-10gb", os: "linux", arch: "arm64" },
+  // A Linux arm64 VM of 10 vCPU and 18 GB taking a whole Mini (the large macOS size's shape).
+  { name: "outrun-ubuntu-24.04-arm-10-vcpu-18gb", os: "linux", arch: "arm64" },
+  // A macOS arm64 VM of its own on a Mini, 5 vCPU and 10 GB.
+  { name: "outrun-macos-26-5-vcpu-10gb", os: "macos", arch: "arm64" },
+  // A macOS arm64 VM taking a whole Mini, 10 vCPU and 18 GB.
+  { name: "outrun-macos-26-10-vcpu-18gb", os: "macos", arch: "arm64" },
 ] as const satisfies readonly LabelRunner[];
 
-/** A runner's name: its label at the standard tier. */
-export type RunnerName = (typeof RUNNERS)[number]["name"];
-
 /**
- * Deprecated aliases, removed after a migration (Gabin, 2026-11-12): the labels outrun had before,
- * each the same runner as its new name, with the same tiers (`outrun-macos-flex`). A job asking for
- * an alias runs exactly as one asking for the new name, on a runner registered with the alias.
+ * A runner's name: its label at the standard tier. Read by the control plane too (control-plane/src/kinds.ts, private).
+ * @public
  */
-export const ALIASES: Readonly<Record<string, RunnerName>> = {
-  outrun: "outrun-ubuntu-24.04",
-  "outrun-8cpu": "outrun-ubuntu-24.04-8",
-  "outrun-linux-arm64": "outrun-ubuntu-24.04-arm",
-  "outrun-macos": "outrun-macos-26",
-};
+export type RunnerName = (typeof RUNNERS)[number]["name"];
 
 const TIERS: readonly LabelTier[] = ["standard", "priority", "flex"];
 
@@ -59,10 +58,8 @@ const TIERS: readonly LabelTier[] = ["standard", "priority", "flex"];
 export interface OutrunLabel {
   /** The label itself, as the job asked for it and as its runner is registered. */
   readonly label: string;
-  /** The runner it asks for (its name: the new label at the standard tier). */
+  /** The runner it asks for (its name: the label at the standard tier). */
   readonly runner: RunnerName;
-  /** The deprecated alias it was written with (without the tier), or null. */
-  readonly alias: string | null;
   readonly tier: LabelTier;
   readonly os: LabelOs;
   readonly arch: LabelArch;
@@ -71,18 +68,9 @@ export interface OutrunLabel {
 // A runner's label at a tier: its own for standard, with the tier after it otherwise.
 const tierLabel = (base: string, tier: LabelTier) => (tier === "standard" ? base : `${base}-${tier}`);
 
-/** Every label outrun answers to: each runner's name and aliases, at each tier. */
+/** Every label outrun answers to: each runner's name, at each tier. */
 export const LABELS: readonly OutrunLabel[] = RUNNERS.flatMap((runner) =>
-  [runner.name, ...Object.keys(ALIASES).filter((alias) => ALIASES[alias] === runner.name)].flatMap((base) =>
-    TIERS.map((tier) => ({
-      label: tierLabel(base, tier),
-      runner: runner.name,
-      alias: base === runner.name ? null : base,
-      tier,
-      os: runner.os,
-      arch: runner.arch,
-    })),
-  ),
+  TIERS.map((tier) => ({ label: tierLabel(runner.name, tier), runner: runner.name, tier, os: runner.os, arch: runner.arch })),
 );
 
 // The labels GitHub may add to `runs-on` by itself for a runner of this OS and architecture; any

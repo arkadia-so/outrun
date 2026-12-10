@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Config } from "./config.ts";
 import { computeUnits, matching, type ReadSet, tracedKey } from "./keys.ts";
-import { ImportGraph, matchPattern, scanSource } from "./sources/imports.ts";
+import { ImportGraph, matchPattern, scanCss, scanSource } from "./sources/imports.ts";
 
 // A small repository in memory: path → content; a file's blob is its content's own text.
 const repo = (files: Record<string, string>) => {
@@ -156,5 +156,65 @@ describe("matchPattern", () => {
     expect(matchPattern(map, "./util/x")).toEqual(["./src/util/x.ts", "./dist/util/x.js"]);
     expect(matchPattern(map, "./y")).toEqual(["./src/y.ts"]);
     expect(matchPattern({ "./a": "./a.ts" }, "./b")).toBeUndefined();
+  });
+});
+
+describe("imports: CSS, query suffixes and type-only edges", () => {
+  const CSS_REPO = {
+    "package.json": JSON.stringify({ name: "root", workspaces: ["packages/*"] }),
+    "packages/ui/package.json": JSON.stringify({
+      name: "@acme/ui",
+      exports: { "./styles.css": "./src/styles.css", "./button": "./src/button.tsx" },
+    }),
+    "packages/ui/src/styles.css": [
+      "/* Example: @import '@acme/ui/button'; */",
+      '@import "tailwindcss";',
+      '@import "./shadcn.css";',
+      '@source "./";',
+      ":root { --bg: white; }",
+    ].join("\n"),
+    "packages/ui/src/shadcn.css": ".btn { color: black; }\n",
+    "packages/ui/src/button.tsx": "export type ButtonProps = { label: string };\nexport const Button = () => null;\n",
+    "packages/ui/src/swift-tokens.ts": "export const renderSwiftTokens = () => '';\n",
+    "packages/ui/swift/Package.swift": "// swift package\n",
+    "packages/app/package.json": JSON.stringify({ name: "@acme/app" }),
+    "packages/app/src/styles.css": '@import "@acme/ui/styles.css";\n',
+    "packages/app/src/root.tsx": 'import css from "./styles.css?url";\nimport raw from "@acme/ui/styles.css?url";\nexport const urls = [css, raw];\n',
+    "packages/app/src/types-only.ts": 'import type { ButtonProps } from "@acme/ui/button";\nexport type P = ButtonProps;\n',
+  };
+
+  it("follows CSS @import across workspace exports without pulling unimported @source siblings", () => {
+    const { graph } = repo(CSS_REPO);
+    const closure = graph.closure(["packages/app/src/root.tsx"]);
+    expect(closure.wholes.size).toBe(0);
+    expect(closure.files.has("packages/app/src/styles.css")).toBe(true);
+    expect(closure.files.has("packages/ui/src/styles.css")).toBe(true);
+    expect(closure.files.has("packages/ui/src/shadcn.css")).toBe(true);
+    expect(closure.files.has("packages/ui/src/swift-tokens.ts")).toBe(false);
+    expect(closure.files.has("packages/ui/swift/Package.swift")).toBe(false);
+    expect(closure.files.has("packages/ui/src/button.tsx")).toBe(false);
+  });
+
+  it("strips CSS comments and ignores external URLs in scanCss", () => {
+    expect(scanCss('/* @import "./ignored.css"; */\n@import "https://example.com/a.css";\n@import url("./real.css");\n@source "./";\n')).toEqual([
+      "./real.css",
+    ]);
+  });
+
+  it("follows type-only imports only when includeTypes is requested", () => {
+    const blobs = new Map(Object.entries(CSS_REPO).map(([p, t]) => [p, `${t.length}:${Bun.hash(t)}`]));
+    const runtimeGraph = new ImportGraph(
+      blobs,
+      (p) => scanSource(CSS_REPO[p as keyof typeof CSS_REPO] ?? "", p),
+      (p) => CSS_REPO[p as keyof typeof CSS_REPO],
+    );
+    const typeGraph = new ImportGraph(
+      blobs,
+      (p) => scanSource(CSS_REPO[p as keyof typeof CSS_REPO] ?? "", p, { includeTypes: true }),
+      (p) => CSS_REPO[p as keyof typeof CSS_REPO],
+    );
+    expect(runtimeGraph.closure(["packages/app/src/types-only.ts"]).files.has("packages/ui/src/button.tsx")).toBe(false);
+    expect(typeGraph.closure(["packages/app/src/types-only.ts"]).files.has("packages/ui/src/button.tsx")).toBe(true);
+    expect(typeGraph.closure(["packages/app/src/types-only.ts"]).files.has("packages/ui/src/swift-tokens.ts")).toBe(false);
   });
 });

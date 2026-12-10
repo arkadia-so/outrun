@@ -110,7 +110,7 @@ lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 state() { cat "$OUTRUN_RUN_DIR/steps/$1/$2" 2>/dev/null || true; }
 ms() { local t; t=$(date +%s%3N); [[ "$t" != *N ]] || t=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000' 2>/dev/null) || t=$(( $(date +%s) * 1000 )); echo "$t"; }
 # A step's timeout-minutes, replacing the step's shell: GNU timeout's exit 124, its process group
-# killed; macOS has no timeout (a job of runs-on: outrun-macos-26), so perl's alarm there.
+# killed; macOS has no timeout (a job of runs-on: outrun-macos-26-5-vcpu-10gb), so perl's alarm there.
 steptimeout() {
   local s=$1; shift
   if command -v timeout >/dev/null 2>&1; then exec timeout --kill-after=10 "$s" "$@"; fi
@@ -222,6 +222,8 @@ export const compileJob = (workflow: Workflow, job: Job, scope: Scope, env: Read
       ? []
       : ['mkdir -p "$OUTRUN_RUN_DIR/workspace" && cd "$OUTRUN_RUN_DIR/workspace"', 'export GITHUB_WORKSPACE="$PWD"']),
     ...Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`),
+    // A Linux check worker may land on an x86_64 host (MS-A2) or an arm64 Mini: match RUNNER_ARCH to the guest CPU.
+    'case "$(uname -m)" in x86_64|amd64) export RUNNER_ARCH=X64 ;; aarch64|arm64) export RUNNER_ARCH=ARM64 ;; esac',
     ...[...envOf(workflow.raw.env, scope), ...envOf(job.raw.env, scope)].map(([k, v]) => `export ${k}=${q(v)}`),
     "status=success",
   ];

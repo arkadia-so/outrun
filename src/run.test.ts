@@ -159,16 +159,16 @@ describe("a job's output ends with its last step", () => {
   });
 });
 
-describe("a job with runs-on: outrun-macos-26 runs on a macOS VM, as an ordinary GitHub Actions job", () => {
+describe("a job with runs-on: outrun-macos-26-5-vcpu-10gb runs on a macOS VM, as an ordinary GitHub Actions job", () => {
   it("gives its cell the macOS OS, RUNNER_OS and runner.os, and its Linux neighbours Linux", async () => {
     const yaml = `on: workflow_dispatch
 jobs:
   mac:
-    runs-on: outrun-macos
+    runs-on: outrun-macos-26-5-vcpu-10gb
     steps:
       - run: echo "os=$RUNNER_OS \${{ runner.os }} $RUNNER_ARCH"
   mac26:
-    runs-on: outrun-macos-26-flex
+    runs-on: outrun-macos-26-5-vcpu-10gb-flex
     steps:
       - run: echo "os=$RUNNER_OS"
   linux:
@@ -222,7 +222,7 @@ jobs:
       - run: true
 `;
     const { exit } = await run(yaml);
-    expect(refusal(exit)).toContain("runs-on macos-15: outrun run runs Linux jobs and outrun-macos-26 ones only");
+    expect(refusal(exit)).toContain("runs-on macos-15: outrun run runs Linux jobs and outrun-macos-26-5-vcpu-10gb ones only");
     const lfs = await run(
       `on: workflow_dispatch\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v5\n        with:\n          lfs: true\n      - run: true\n`,
     );
@@ -466,7 +466,7 @@ jobs:
     const yaml = `on: workflow_dispatch
 jobs:
   a:
-    runs-on: outrun-macos
+    runs-on: outrun-macos-26-5-vcpu-10gb
     steps:
       - run: echo before
       - run: sleep 30
@@ -846,7 +846,7 @@ jobs:
     steps: [{ run: "true" }]
   mac:
     needs: plan
-    runs-on: outrun-macos
+    runs-on: outrun-macos-26-5-vcpu-10gb
     steps: [{ run: "true" }]
 `;
     const { results } = await Effect.runPromise(

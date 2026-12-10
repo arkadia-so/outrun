@@ -13,19 +13,25 @@ One label per runner. A job asks for it in `runs-on`, alone:
 
 | `runs-on` | Machine | Price per minute |
 | -- | -- | -- |
-| `outrun-ubuntu-24.04` | Linux x64, Ubuntu 24.04, 4 vCPU, 8 GB | $0.004 |
-| `outrun-ubuntu-24.04-8` | Linux x64, Ubuntu 24.04, 8 vCPU, 16 GB | $0.008 |
-| `outrun-ubuntu-24.04-arm` | Linux arm64, Ubuntu 24.04, 4 vCPU, 8 GB | $0.004 |
-| `outrun-macos-26` | macOS 26 with Xcode, Apple silicon, 5 vCPU, 10 GB | $0.04 |
+| `outrun-ubuntu-24.04-4-vcpu-8gb` | Linux x64, Ubuntu 24.04, 4 vCPU, 8 GB | $0.004 |
+| `outrun-ubuntu-24.04-8-vcpu-16gb` | Linux x64, Ubuntu 24.04, 8 vCPU, 16 GB | $0.008 |
+| `outrun-ubuntu-24.04-arm-5-vcpu-10gb` | Linux arm64, Ubuntu 24.04, 5 vCPU, 10 GB | $0.012 |
+| `outrun-ubuntu-24.04-arm-10-vcpu-18gb` | Linux arm64, Ubuntu 24.04, 10 vCPU, 18 GB, a whole Mac | $0.024 |
+| `outrun-macos-26-5-vcpu-10gb` | macOS 26 with Xcode, Apple silicon, 5 vCPU, 10 GB | $0.025 |
+| `outrun-macos-26-10-vcpu-18gb` | macOS 26 with Xcode, Apple silicon, 10 vCPU, 18 GB, a whole Mac | $0.05 |
 
-- The labels are named as GitHub's: the image's OS and version, `-arm` for arm64, `-8` for 8 vCPU.
-  A new Ubuntu or macOS version is a new label, never another image behind a label you already use.
-- Linux costs $0.001 per vCPU-minute, x64 and arm64 alike; macOS $0.04 per minute. Every job is
-  billed per second. The current prices are on [outrun.sh](https://outrun.sh).
+- A label says the image and the size: the OS and its version, then the vCPU and the memory a job
+  sees, `-<N>-vcpu-<M>gb`. The arm64 label has no size in its name yet. A new Ubuntu or macOS version
+  is a new label, never another image behind a label you already use.
+- Linux starts at $0.004 a minute and macOS at $0.025; each label's price is in the table above.
+  The large macOS size is a VM with a whole Mac to itself, for a job that needs the memory. Every job
+  is billed per second. The current prices are on
+  [outrun.sh](https://outrun.sh).
 - A job asks for one outrun label and nothing beside it: GitHub gives a job to a runner holding all
   its labels, and each outrun runner holds exactly one.
-- `outrun`, `outrun-8cpu`, `outrun-linux-arm64` and `outrun-macos` are older names of the same four
-  runners. They still work, as deprecated aliases: move off them.
+- Every label says its size. The names outrun had before its sizes were in them (`outrun`, `outrun-ubuntu-24.04`,
+  `outrun-ubuntu-24.04-8`, `outrun-ubuntu-24.04-arm`, `outrun-macos-26`, `outrun-macos-26-10` and the older ones) are
+  no longer answered: a job asking for one waits for a runner that never comes.
 
 ## Tiers
 
@@ -35,10 +41,10 @@ A suffix after the label picks a tier, per job:
 | -- | -- | -- | -- |
 | `-priority` | priority | twice the standard price | goes ahead of waiting standard jobs, and pays priority only when it did, else standard |
 | none | standard | the table above | |
-| `-flex` | flex | half the standard price | runs when the fleet has room; on macOS and Linux arm64 only |
+| `-flex` | flex | half the standard price | runs when the fleet has room |
 
-So `outrun-macos-26-priority` is $0.08 a minute, `outrun-macos-26` $0.04 and `outrun-macos-26-flex`
-$0.02; `outrun-ubuntu-24.04-arm-flex` is $0.002. A running job is never stopped for another.
+So `outrun-macos-26-5-vcpu-10gb-priority` is $0.05 a minute, `outrun-macos-26-5-vcpu-10gb` $0.025 and `outrun-macos-26-5-vcpu-10gb-flex`
+$0.0125; `outrun-ubuntu-24.04-arm-5-vcpu-10gb-flex` is $0.006. A running job is never stopped for another.
 
 ## Moving a job
 
@@ -50,7 +56,7 @@ $0.02; `outrun-ubuntu-24.04-arm-flex` is $0.002. A running job is never stopped 
    ```yaml
    jobs:
      test:
-       runs-on: outrun-ubuntu-24.04-arm
+       runs-on: outrun-ubuntu-24.04-arm-5-vcpu-10gb
    ```
 
    The rest of the workflow stays as it is.
@@ -63,7 +69,7 @@ runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
 runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["macos-26"]') }}
 ```
 
-`gh variable set CI_RUNNER --body outrun-ubuntu-24.04-arm` moves the jobs; `gh variable delete
+`gh variable set CI_RUNNER --body outrun-ubuntu-24.04-arm-5-vcpu-10gb` moves the jobs; `gh variable delete
 CI_RUNNER` brings them back to GitHub's runners.
 
 Leave a job on GitHub's runners when a GitHub feature needs them: publishing with trusted
@@ -91,7 +97,7 @@ permissions:
   contents: read
 jobs:
   report:
-    runs-on: outrun-ubuntu-24.04-arm
+    runs-on: outrun-ubuntu-24.04-arm-5-vcpu-10gb
     steps:
       - uses: arkadia-so/outrun@v1
       - run: outrun report "$RUN" --repo "$GITHUB_REPOSITORY"
@@ -210,6 +216,59 @@ What it prints, and how each figure is computed:
   never "none flagged".
 
 Exit 0: printed; 1: GitHub did not answer (the run, its jobs); 2: the arguments.
+
+## Pairing with Reqfile (recommended)
+
+outrun works standalone: change `runs-on` and keep your existing workflows, build system, and test
+selection untouched.
+
+For faster, agent-ready verification loops — selecting only what a diff can affect, enforcing
+requirements and invariants, and tracking check runs and budgets — pair outrun with
+**[Reqfile](https://reqfile.dev)** (`set up https://reqfile.dev/SKILL.md`). Point `.reqfile/config.yaml`
+at `outrun executor` (the 2-verb JSONL contract: `expand` + `run`):
+
+```yaml
+# .reqfile/config.yaml
+executor: outrun executor
+```
+
+In GitHub Actions, grant `id-token: write` and point `OUTRUN_CACHE_URL` at `https://cache.outrun.sh`
+(no static API key required — outrun authenticates via GitHub OIDC and replays file-grain Vitest,
+workspace `typecheck`/`knip`/`lint`, and `req:*` verdicts across runs):
+
+```yaml
+permissions:
+  id-token: write
+  contents: read
+steps:
+  - uses: actions/checkout@v4
+  - uses: arkadia-so/outrun@v1
+  - run: reqfile check --changed
+    env:
+      OUTRUN_CACHE_URL: https://cache.outrun.sh
+```
+
+## Standalone file-grain test caching (without Reqfile)
+
+In any Bun/Vitest workspace repository — with no `outrun.json`, no Turbo, and no Reqfile — call
+`outrun executor run` directly after `uses: arkadia-so/outrun@v1`:
+
+```yaml
+permissions:
+  id-token: write
+  contents: read
+steps:
+  - uses: actions/checkout@v4
+  - uses: arkadia-so/outrun@v1
+  - run: |
+      printf '{"layer":"ci","units":["@acme/web#test","@acme/web#typecheck"]}\n' | outrun executor run
+    env:
+      OUTRUN_CACHE_URL: https://cache.outrun.sh
+```
+
+outrun hashes every Vitest test file individually via its static `ImportGraph` closure (plus a dynamic-read
+soundness guard and shadow eBPF `outrun-trace` read-set narrowing on Linux runners), replays passing
+verdicts from local and remote caches, and executes only the test files affected by the diff.
 
 ## For an agent
 

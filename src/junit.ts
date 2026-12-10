@@ -17,6 +17,20 @@ const unescape = (text: string) => text.replace(/&(lt|gt|quot|apos|amp);/g, (_, 
 
 export const parseJunit = (xml: string): Map<string, FileResult> => {
   const out = new Map<string, FileResult>();
+  const record = (file: string, next: FileResult) => {
+    const prev = out.get(file);
+    out.set(
+      file,
+      prev
+        ? {
+            tests: prev.tests + next.tests,
+            failures: prev.failures + next.failures,
+            skipped: prev.skipped + next.skipped,
+            durationMs: prev.durationMs + next.durationMs,
+          }
+        : next,
+    );
+  };
   const tokens = /<(\/?)(testsuite|failure|error)\b([^>]*?)(\/?)>/g;
   let depth = 0;
   let current: { file: string; tests: number; failures: number; skipped: number; durationMs: number; failed: boolean } | undefined;
@@ -29,7 +43,7 @@ export const parseJunit = (xml: string): Map<string, FileResult> => {
     if (closing) {
       depth--;
       if (depth === 0 && current) {
-        out.set(current.file, {
+        record(current.file, {
           tests: current.tests,
           failures: Math.max(current.failures, current.failed ? 1 : 0),
           skipped: current.skipped,
@@ -53,7 +67,7 @@ export const parseJunit = (xml: string): Map<string, FileResult> => {
     }
     if (selfClosing) {
       if (depth === 0 && current) {
-        out.set(current.file, { tests: current.tests, failures: current.failures, skipped: current.skipped, durationMs: current.durationMs });
+        record(current.file, { tests: current.tests, failures: current.failures, skipped: current.skipped, durationMs: current.durationMs });
         current = undefined;
       }
       continue;

@@ -14,6 +14,7 @@ import { posix } from "node:path";
 import type { Blobs } from "../git.ts";
 
 const CODE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+const CSS = /\.css$/;
 const EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 const JS_TO_TS: Record<string, readonly string[]> = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 
@@ -184,14 +185,16 @@ export class ImportGraph {
   /** Resolves one specifier of `from`: files, `whole` (depend on its package), or [] (outside: lockfile). */
   resolve(spec: string, from: string): { files: string[]; whole?: string } {
     const dir = posix.dirname(from);
-    if (spec.startsWith("./") || spec.startsWith("../") || spec === "." || spec === "..") {
-      const file = this.#probe(posix.normalize(posix.join(dir, spec.split("?")[0] ?? spec)));
+    // Bundler query suffixes (`?url`, `?raw`, `?inline`, `?worker`) name the same file.
+    const clean = spec.split("?")[0] ?? spec;
+    if (clean.startsWith("./") || clean.startsWith("../") || clean === "." || clean === "..") {
+      const file = this.#probe(posix.normalize(posix.join(dir, clean)));
       return file ? { files: [file] } : { files: [], whole: this.packageOf(from) };
     }
-    if (spec.startsWith("/") || spec.includes(":")) return { files: [] };
-    if (spec.startsWith("#")) {
+    if (clean.startsWith("/") || clean.includes(":")) return { files: [] };
+    if (clean.startsWith("#")) {
       const pkg = this.packageOf(from);
-      const mapped = matchPattern(this.manifest(pkg)?.imports ?? {}, spec);
+      const mapped = matchPattern(this.manifest(pkg)?.imports ?? {}, clean);
       if (!mapped) return { files: [], whole: pkg };
       const files: string[] = [];
       for (const target of mapped) {
@@ -204,15 +207,22 @@ export class ImportGraph {
     }
     const tsconfig = this.#tsconfig(dir);
     if (tsconfig) {
-      const mapped = matchPattern(tsconfig.paths, spec);
+      const mapped = matchPattern(tsconfig.paths, clean);
       if (mapped) {
         const files = mapped.map((t) => this.#probe(posix.normalize(posix.join(tsconfig.dir, t)))).filter((f): f is string => !!f);
         if (files.length > 0) return { files };
       }
     }
-    const [name, subpath] = splitBare(spec);
+    const [name, subpath] = splitBare(clean);
     const pkgDir = this.#workspace.get(name);
-    if (pkgDir === undefined) return { files: [] };
+    if (pkgDir === undefined) {
+      // CSS allows bare relative `@import "shadcn.css"` without a leading `./`.
+      if (CSS.test(from)) {
+        const sibling = posix.normalize(posix.join(dir, clean));
+        if (!sibling.startsWith("..") && this.#blobs.has(sibling)) return { files: [sibling] };
+      }
+      return { files: [] };
+    }
     const files = this.#packageEntry(pkgDir, subpath);
     return files ? { files } : { files: [], whole: pkgDir };
   }
@@ -221,14 +231,15 @@ export class ImportGraph {
     let edge = this.#edges.get(path);
     if (edge) return edge;
     const blob = this.#blobs.get(path);
-    const specs = blob && CODE.test(path) ? this.#scan(path, blob) : [];
+    const specs = blob && (CODE.test(path) || CSS.test(path)) ? this.#scan(path, blob) : [];
     if (specs === undefined) edge = { files: [], wholes: [this.packageOf(path)] };
     else {
       const files = new Set<string>();
       const wholes = new Set<string>();
       for (const spec of specs) {
         if (spec.startsWith(LITERAL)) {
-          const target = posix.normalize(posix.join(posix.dirname(path), spec.slice(LITERAL.length))).replace(/\/$/, "");
+          const raw = spec.slice(LITERAL.length).split("?")[0] ?? "";
+          const target = posix.normalize(posix.join(posix.dirname(path), raw)).replace(/\/$/, "");
           if (target.startsWith("..")) continue;
           if (this.#blobs.has(target)) files.add(target);
           else if (target === "." || this.filesUnder(target).length > 0) wholes.add(target);
@@ -265,8 +276,37 @@ const transpilers = new Map<string, Bun.Transpiler>();
 const loaderOf = (path: string): "ts" | "tsx" | "js" | "jsx" =>
   /\.tsx$/.test(path) ? "tsx" : /\.(?:ts|mts|cts)$/.test(path) ? "ts" : /\.jsx$/.test(path) ? "jsx" : "js";
 
-/** Reads specifiers with Bun's transpiler (type-only imports dropped). */
-export const scanSource = (text: string, path: string): string[] | undefined => {
+const CSS_IMPORT = /@(?:import|reference|config|plugin)\s+(?:url\(\s*)?["']([^"']+)["']/g;
+
+/**
+ * Reads stylesheet import specifiers (`@import`, `@reference`, `@config`, `@plugin`), ignoring
+ * `/* ... *\/` comments and external URLs. Tailwind's `@source` folder directives are left out:
+ * components an app renders are already in its JS/TS import closure, and following `@source "./"`
+ * would pull in unimported files beside them.
+ */
+export const scanCss = (text: string): string[] => {
+  const clean = text.replace(/\/\*[\s\S]*?\*\//g, "");
+  const specs: string[] = [];
+  for (const m of clean.matchAll(CSS_IMPORT)) {
+    const spec = m[1] as string;
+    if (!/^(?:https?:)?\/\//i.test(spec) && !spec.startsWith("data:")) specs.push(spec);
+  }
+  return specs;
+};
+
+const stripJsComments = (text: string) =>
+  text.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, s: string | undefined) => s ?? "");
+const TYPE_FROM = /\b(?:import|export)\s+(?:type\s+)?[^;'"`]*?\bfrom\s+["']([^"'\n]+)["']/g;
+const SIDE_EFFECT_IMPORT = /\bimport\s+["']([^"'\n]+)["']/g;
+const CALL_IMPORT = /\b(?:import|require)\s*\(\s*["']([^"'\n]+)["']\s*\)/g;
+
+/**
+ * Reads specifiers with Bun's transpiler (type-only imports dropped by default: a test runner does
+ * not type-check; pass `includeTypes: true` for typecheck/whole-package selection), plus `.css`
+ * imports (`scanCss`) and relative path string literals.
+ */
+export const scanSource = (text: string, path: string, options?: { readonly includeTypes?: boolean }): string[] | undefined => {
+  if (CSS.test(path)) return scanCss(text);
   const loader = loaderOf(path);
   let transpiler = transpilers.get(loader);
   if (!transpiler) {
@@ -276,6 +316,18 @@ export const scanSource = (text: string, path: string): string[] | undefined => 
   try {
     const specs = transpiler.scanImports(text).map((i) => i.path);
     const imported = new Set(specs);
+    if (options?.includeTypes) {
+      const clean = stripJsComments(text);
+      for (const re of [TYPE_FROM, SIDE_EFFECT_IMPORT, CALL_IMPORT]) {
+        for (const m of clean.matchAll(re)) {
+          const spec = m[1] as string;
+          if (!imported.has(spec)) {
+            imported.add(spec);
+            specs.push(spec);
+          }
+        }
+      }
+    }
     for (const m of text.matchAll(RELATIVE_LITERAL)) {
       const literal = m[2] as string;
       if (!imported.has(literal)) specs.push(`${LITERAL}${literal}`);
