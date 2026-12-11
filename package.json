@@ -1,6 +1,6 @@
 {
   "name": "@arkadia-so/outrun",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "private": true,
   "description": "outrun's CLI and GitHub Action, for GitHub Actions jobs on outrun's runners (outrun.sh): `outrun report` says where a run's time goes.",
   "homepage": "https://outrun.sh",

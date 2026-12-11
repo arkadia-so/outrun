@@ -15,7 +15,7 @@ import { availableParallelism, hostname, tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { Console, Effect } from "effect";
 import { vitestAdapter } from "./adapters/vitest.ts";
-import { type CacheEntry, get as getRemote, githubOidc, LocalCache, type Put, put, query } from "./cache.ts";
+import { type CacheEntry, get as getRemote, LocalCache, type Put, put, query, resolveRemoteCache } from "./cache.ts";
 import type { Config, Suite } from "./config.ts";
 import { FileFailed } from "./errors.ts";
 import { exec } from "./exec.ts";
@@ -597,17 +597,7 @@ const changedSince = (repo: string, base: string, env: Readonly<Record<string, s
   });
 
 const resolveRemote = (env: Readonly<Record<string, string | undefined>>) =>
-  Effect.gen(function* () {
-    const url = (env.OUTRUN_CACHE_URL ?? env.TURBO_API)?.replace(/\/$/, "");
-    if (!url) return undefined;
-    const team = env.OUTRUN_CACHE_TEAM ?? env.TURBO_TEAM ?? "outrun";
-    const token =
-      env.OUTRUN_CACHE_TOKEN ??
-      env.TURBO_TOKEN ??
-      (yield* githubOidc(env.OUTRUN_CACHE_AUDIENCE ?? url, env).pipe(Effect.catchTag("CacheUnavailable", () => Effect.succeed(undefined))));
-    if (!token) return undefined;
-    return { url, team, token } satisfies Remote;
-  });
+  resolveRemoteCache(env, { acceptTurbo: true }).pipe(Effect.catchTag("CacheUnavailable", () => Effect.succeed(undefined)));
 
 const lookupHashes = (hashes: readonly string[], local: LocalCache, remote: Remote | undefined, tier: ReturnType<typeof tierOf>, runId: string) =>
   Effect.gen(function* () {

@@ -291,6 +291,89 @@ export const put = (remote: Remote, puts: readonly Put[]) => {
   });
 };
 
+/** Default outrun verdict-cache URL used when credentials are available and `OUTRUN_CACHE_URL` is unset. */
+export const DEFAULT_CACHE_URL = "https://cache.outrun.sh";
+
+const isPrivateSidecarHost = (hostname: string): boolean => {
+  const h = hostname.toLowerCase();
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]" || h === "cache.outrun.internal") return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  const m = /^172\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(h);
+  return m !== null && Number(m[1]) >= 16 && Number(m[1]) <= 31;
+};
+
+/**
+ * Asks the outrun runner's local cache sidecar (`ACTIONS_RESULTS_URL`, when it points to a local/private
+ * address rather than GitHub's hosted results API) for a repo+tier-scoped verdict-cache token.
+ * Lets workflows on outrun runners use `cache.outrun.sh` with zero YAML (`OUTRUN_CACHE_URL` / `id-token: write`).
+ */
+export const runnerSidecarToken = (env: Readonly<Record<string, string | undefined>>) =>
+  Effect.gen(function* () {
+    const base = env.ACTIONS_RESULTS_URL?.trim();
+    if (!base) return undefined;
+    let target: string;
+    try {
+      const parsed = new URL(base);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+      if (!isPrivateSidecarHost(parsed.hostname)) return undefined;
+      target = new URL("/outrun/verdict-token", parsed).toString();
+    } catch {
+      return undefined;
+    }
+    const response = yield* Effect.tryPromise({
+      try: (signal) => fetch(target, { signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) }),
+      catch: () => new CacheUnavailable({ message: "runner sidecar unreachable" }),
+    }).pipe(Effect.catchTag("CacheUnavailable", () => Effect.succeed(undefined)));
+    if (!response?.ok) return undefined;
+    const body = yield* Effect.tryPromise({
+      try: () => response.json() as Promise<{ token?: unknown; url?: unknown }>,
+      catch: () => new CacheUnavailable({ message: "runner sidecar answer is not JSON" }),
+    }).pipe(Effect.catchTag("CacheUnavailable", () => Effect.succeed(undefined)));
+    if (typeof body?.token !== "string" || !body.token) return undefined;
+    const url = typeof body.url === "string" && body.url ? body.url.replace(/\/$/, "") : DEFAULT_CACHE_URL;
+    return { token: body.token, url };
+  });
+
+/**
+ * Resolves the remote verdict-cache `{ url, team, token }` from the environment:
+ * - Explicit `OUTRUN_CACHE_URL=""` opts out of remote caching.
+ * - Explicit `OUTRUN_CACHE_TOKEN` (or `TURBO_TOKEN` when `acceptTurbo` is true) defaults `url` to `https://cache.outrun.sh`.
+ * - GitHub OIDC (`ACTIONS_ID_TOKEN_REQUEST_URL` + `id-token: write`) defaults `url` to `https://cache.outrun.sh`.
+ * - On outrun runners without `id-token: write`, falls back to the slot's local sidecar (`/outrun/verdict-token`).
+ * - When `OUTRUN_CACHE_URL` was explicitly set and no auth succeeded, reports `CacheUnavailable` (never silently cold).
+ */
+export const resolveRemoteCache = (
+  env: Readonly<Record<string, string | undefined>>,
+  options?: { readonly acceptTurbo?: boolean },
+): Effect.Effect<Remote | undefined, CacheUnavailable> =>
+  Effect.gen(function* () {
+    const explicitUrl = env.OUTRUN_CACHE_URL !== undefined ? env.OUTRUN_CACHE_URL.trim().replace(/\/$/, "") : undefined;
+    if (explicitUrl === "") return undefined;
+    const turboUrl = options?.acceptTurbo ? env.TURBO_API?.trim().replace(/\/$/, "") || undefined : undefined;
+    const configuredUrl = explicitUrl || turboUrl;
+    const team = env.OUTRUN_CACHE_TEAM ?? (options?.acceptTurbo ? env.TURBO_TEAM : undefined) ?? "outrun";
+
+    const fixedToken = env.OUTRUN_CACHE_TOKEN ?? (options?.acceptTurbo ? env.TURBO_TOKEN : undefined);
+    if (fixedToken) return { url: configuredUrl ?? DEFAULT_CACHE_URL, team, token: fixedToken };
+
+    const url = configuredUrl ?? DEFAULT_CACHE_URL;
+    if (env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+      const oidc = yield* githubOidc(env.OUTRUN_CACHE_AUDIENCE ?? url, env);
+      if (oidc) return { url, team, token: oidc };
+    }
+
+    const sidecar = yield* runnerSidecarToken(env);
+    if (sidecar) return { url: configuredUrl ?? sidecar.url, team, token: sidecar.token };
+
+    if (configuredUrl) {
+      return yield* new CacheUnavailable({
+        message: "no GitHub OIDC token (set `permissions: id-token: write` on the job, or OUTRUN_CACHE_TOKEN)",
+      });
+    }
+    return undefined;
+  });
+
 /** A GitHub Actions job's OIDC token for the cache's audience (needs `permissions: id-token: write`). */
 export const githubOidc = (audience: string, env: Readonly<Record<string, string | undefined>>) =>
   Effect.gen(function* () {

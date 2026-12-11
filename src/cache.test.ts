@@ -1,6 +1,6 @@
 import { Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
-import { divergenceKey, githubOidc, put, quarantineKey, query, timingKey } from "./cache.ts";
+import { DEFAULT_CACHE_URL, divergenceKey, githubOidc, put, quarantineKey, query, resolveRemoteCache, timingKey } from "./cache.ts";
 
 describe("artifact keys", () => {
   it("keep a unit's timing and quarantine apart per toolchain, and apart from each other", () => {
@@ -194,6 +194,44 @@ describe("githubOidc", () => {
       expect(attempts).toBe(1);
     } finally {
       await server.stop(true);
+    }
+  });
+});
+
+describe("resolveRemoteCache", () => {
+  it("defaults OUTRUN_CACHE_URL to https://cache.outrun.sh when token or local runner sidecar is available, and respects explicit opt-out", async () => {
+    // Explicit OUTRUN_CACHE_URL="" opts out even when a token is set.
+    expect(await Effect.runPromise(resolveRemoteCache({ OUTRUN_CACHE_URL: "", OUTRUN_CACHE_TOKEN: "tok" }))).toBeUndefined();
+    // Explicit token with no OUTRUN_CACHE_URL defaults to https://cache.outrun.sh.
+    expect(await Effect.runPromise(resolveRemoteCache({ OUTRUN_CACHE_TOKEN: "tok" }))).toEqual({
+      url: DEFAULT_CACHE_URL,
+      team: "outrun",
+      token: "tok",
+    });
+    // Local dev / unit test with neither URL nor credentials stays local-only (never errors).
+    expect(await Effect.runPromise(resolveRemoteCache({}))).toBeUndefined();
+    // Public GitHub ACTIONS_RESULTS_URL is never probed for /outrun/verdict-token.
+    expect(await Effect.runPromise(resolveRemoteCache({ ACTIONS_RESULTS_URL: "https://results-receiver.actions.githubusercontent.com/" }))).toBeUndefined();
+
+    // Local outrun sidecar mints a repo-scoped token automatically with ZERO YAML (no OUTRUN_CACHE_URL, no id-token: write).
+    let sidecarCalls = 0;
+    const sidecar = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req) => {
+        if (new URL(req.url).pathname === "/outrun/verdict-token") {
+          sidecarCalls++;
+          return Response.json({ token: "ocv1.auto", url: DEFAULT_CACHE_URL, expiresAt: Date.now() + 3600_000 });
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+    try {
+      const resolved = await Effect.runPromise(resolveRemoteCache({ ACTIONS_RESULTS_URL: `http://127.0.0.1:${sidecar.port}/` }));
+      expect(resolved).toEqual({ url: DEFAULT_CACHE_URL, team: "outrun", token: "ocv1.auto" });
+      expect(sidecarCalls).toBe(1);
+    } finally {
+      await sidecar.stop(true);
     }
   });
 });

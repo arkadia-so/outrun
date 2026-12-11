@@ -40,7 +40,7 @@ import { Console, Effect, Exit, Option, Runtime, Schema } from "effect";
 import { Argument, CliError, Command, Flag } from "effect/cli";
 import pkg from "../package.json" with { type: "json" };
 import { BAZEL, buildCacheApp, NX } from "./build-cache.ts";
-import { githubOidc } from "./cache.ts";
+import { DEFAULT_CACHE_URL, githubOidc, resolveRemoteCache, runnerSidecarToken } from "./cache.ts";
 import { appKey, buildCacheEntry } from "./discover.ts";
 import { e2eEnvLines } from "./e2e-env.ts";
 import { blocking, keyUnits, lookupCommand, lookupVerdicts, plan, planCached, recordCommand, recordVerdicts, test } from "./engine.ts";
@@ -52,24 +52,16 @@ import { hashedEnv, keyedEnv, machineFingerprint } from "./machine.ts";
 import { reportCommand } from "./report.ts";
 import { runCommand } from "./run.ts";
 import { restoreEntry, saveEntry } from "./tier.ts";
-import type { Remote } from "./upstream.ts";
 import { xcodeReads } from "./xcode-reads.ts";
 
 const env = process.env as Readonly<Record<string, string | undefined>>;
 
 const remoteOf = (local: boolean) =>
-  Effect.gen(function* () {
-    const url = env.OUTRUN_CACHE_URL?.replace(/\/$/, "");
-    if (local || !url) return undefined;
-    const team = env.OUTRUN_CACHE_TEAM ?? "outrun";
-    const token =
-      env.OUTRUN_CACHE_TOKEN ??
-      // Without an OIDC token, the run keeps to this machine's cache.
-      (yield* githubOidc(env.OUTRUN_CACHE_AUDIENCE ?? url, env).pipe(
+  local
+    ? Effect.succeed(undefined)
+    : resolveRemoteCache(env).pipe(
         Effect.catchTag("CacheUnavailable", (e) => Console.error(`outrun: ${e.message}; using this machine's cache only`).pipe(Effect.as(undefined))),
-      ));
-    return token ? ({ url, team, token } satisfies Remote) : undefined;
-  });
+      );
 
 const parseShard = (text: string) => {
   const match = /^(\d+)\/(\d+)$/.exec(text);
@@ -272,14 +264,21 @@ const unitsCommand = Command.make(
 const buildCacheCommand = (protocol: typeof NX, port: number, description: string) =>
   Command.make(protocol.name, { port: Flag.Int("port").pipe(Flag.withDescription("the port on 127.0.0.1"), Flag.withDefault(port)) }, (flags) =>
     Effect.gen(function* () {
-      const url = env.OUTRUN_CACHE_URL?.replace(/\/$/, "");
-      if (!url) return yield* new UsageInvalid({ message: `${protocol.name} needs OUTRUN_CACHE_URL` });
+      const url = (env.OUTRUN_CACHE_URL ?? DEFAULT_CACHE_URL).replace(/\/$/, "");
       const fixed = env.OUTRUN_CACHE_TOKEN;
       const token = fixed
         ? Effect.succeed(fixed)
-        : githubOidc(env.OUTRUN_CACHE_AUDIENCE ?? url, env).pipe(
-            Effect.flatMap((t) => (t ? Effect.succeed(t) : Effect.fail(new CacheUnavailable({ message: "no OIDC token (id-token: write?)" })))),
-          );
+        : env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          ? githubOidc(env.OUTRUN_CACHE_AUDIENCE ?? url, env).pipe(
+              Effect.flatMap((t) => (t ? Effect.succeed(t) : Effect.fail(new CacheUnavailable({ message: "no OIDC token (id-token: write?)" })))),
+            )
+          : runnerSidecarToken(env).pipe(
+              Effect.flatMap((s) =>
+                s
+                  ? Effect.succeed(s.token)
+                  : Effect.fail(new CacheUnavailable({ message: "no cache token (set `permissions: id-token: write` or OUTRUN_CACHE_TOKEN)" })),
+              ),
+            );
       const app = buildCacheApp(protocol, { url, team: env.OUTRUN_CACHE_TEAM ?? "outrun", token });
       // Bun closes a connection idle for 10 s by default, before a slow cache answers: Nx then fails
       // the run ("Failed to send request", TanStack/query, ARK-81). 255 s is Bun's maximum, above
