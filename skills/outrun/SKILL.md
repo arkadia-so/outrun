@@ -44,9 +44,16 @@ Changing `runs-on` is all a repository does. **Automatic** once a job runs on an
   cache, close to the machines, scoped by repository and branch as on GitHub. On macOS runners too,
   with GitHub's cache behind it: an entry outrun's cache does not have is looked up there, and a
   save outrun's cache cannot take goes there.
-- On Linux runners, the toolchains jobs install in the tool cache and the usual dependency caches
-  of the home (npm, pnpm, pub, cargo, rustup, uv, Gradle...) come back warm for the repository's
-  next jobs.
+- On Linux runners, the toolchains jobs install in the tool cache and the usual dependency and tool
+  caches of the home (npm, pnpm, yarn, bun, pub, cargo, rustup, go-build, pip, uv, ruff, ccache,
+  sccache, nub, biome, ty, turbo, mise, ms-playwright...) come back warm for the repository's next
+  jobs (saved from protected branches only).
+- On both Linux and macOS outrun runners, `outrun` CLI commands (`outrun executor`, `outrun test`,
+  `outrun verdicts`, `outrun nx-cache`, `outrun bazel-cache`) automatically default to
+  `https://cache.outrun.sh` and authenticate via the runner's local sidecar with a repo- and
+  tier-scoped token (`trusted` on protected branches, `ci` on PRs, none on forks) — no
+  `OUTRUN_CACHE_URL` env var and no `permissions: id-token: write` required in the workflow.
+  (Add `permissions: id-token: write` only if the same workflow also runs on GitHub-hosted runners.)
 - A job takes a runner already waiting whenever one is free.
 
 outrun does not trim your cache saves: restricting them is lever 1 below.
@@ -174,9 +181,23 @@ on every run, while work removed is removed for good.
      count with no flag. Fewer workers is the free answer; a bigger runner is the costly one, paid
      on every run.
    - With the move to arm64 and warm caches, the whole push CI went from **591 s to 138–160 s**.
-3. **Affected-only tests on push, the full suite on the default branch.**
-   - Select the tests a change can reach from its import graph. Add the tests that read sources as
-     text: in the monorepo, 43 of the 129 tests one leaf file selected were of that kind.
+3. **Affected-only tests & file-grain verdict caching on push, the full suite on the default branch.**
+   - For JS/TS repositories using Vitest (Bun, pnpm, npm, yarn or nub — including Vitest
+     `test.projects` workspaces), add `uses: arkadia-so/outrun@v1` and run
+     `outrun executor run '//#test'` (or specific workspace units like `'@acme/web#test'
+     '@acme/web#typecheck'`) with **no `outrun.json`**, **no `OUTRUN_CACHE_URL`**, and **no
+     `permissions: id-token: write`** on outrun runners:
+     ```yaml
+     - uses: arkadia-so/outrun@v1
+     - run: outrun executor run '//#test'
+     ```
+     outrun hashes every test file by its static `ImportGraph` closure (plus a dynamic-read
+     soundness guard and shadow eBPF `outrun-trace` read-set learning on Linux runners), replays
+     unchanged passing files from `https://cache.outrun.sh`, and runs only affected test files.
+   - For C/C++ builds on Linux/macOS, wrapping compilation with `ccache` (`CC="ccache gcc"`)
+     combines with the runner's warm `~/.cache/ccache` for 2–2.5× faster incremental builds.
+   - For custom selection scripts, include tests that read sources as text: in the monorepo, 43 of
+     the 129 tests one leaf file selected were of that kind.
    - Keep the full suite on the default branch and at night, so a wrong selection is caught within
      the day.
 4. **The tools already in the image.**

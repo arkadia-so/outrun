@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -537,5 +537,41 @@ esac
     expect(existsSync(readsetsDir)).toBe(true);
     const files = readdirSync(readsetsDir);
     expect(files.length).toBeGreaterThan(0);
+  }, 30_000);
+
+  it("supports direct CLI positional units (`outrun executor run <unit...>`) without stdin JSON and exits 1 on failure", () => {
+    const { dir, env } = mkWorkspace();
+    const mainTs = resolve(import.meta.dirname, "main.ts");
+    const runCli = (args: readonly string[]) =>
+      spawnSync(process.execPath, [mainTs, "executor", ...args], {
+        cwd: dir,
+        env: { ...env, OUTRUN_CACHE_URL: "" },
+        encoding: "utf8",
+      });
+
+    const exp = runCli(["expand", "test"]);
+    expect(exp.status).toBe(0);
+    expect(
+      exp.stdout
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l)),
+    ).toEqual([
+      { unit: "@test/pkg-a#test", task: "test", cached: false },
+      { unit: "@test/pkg-b#test", task: "test", cached: false },
+    ]);
+
+    const cold = runCli(["run", "@test/pkg-a#test"]);
+    expect(cold.status).toBe(0);
+    expect(JSON.parse(cold.stdout.trim())).toMatchObject({ unit: "@test/pkg-a#test", status: "pass", cached: false });
+
+    const warm = runCli(["run", "@test/pkg-a#test"]);
+    expect(warm.status).toBe(0);
+    expect(JSON.parse(warm.stdout.trim())).toMatchObject({ unit: "@test/pkg-a#test", status: "pass", cached: true });
+
+    const fail = runCli(["run", "@test/pkg-a#fail-check"]);
+    expect(fail.status).toBe(1);
+    expect(JSON.parse(fail.stdout.trim())).toMatchObject({ unit: "@test/pkg-a#fail-check", status: "fail", cached: false });
+    expect(fail.stderr).toContain("boom");
   }, 30_000);
 });

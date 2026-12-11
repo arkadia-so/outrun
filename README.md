@@ -232,43 +232,37 @@ at `outrun executor` (the 2-verb JSONL contract: `expand` + `run`):
 executor: outrun executor
 ```
 
-In GitHub Actions, grant `id-token: write` and point `OUTRUN_CACHE_URL` at `https://cache.outrun.sh`
-(no static API key required — outrun authenticates via GitHub OIDC and replays file-grain Vitest,
-workspace `typecheck`/`knip`/`lint`, and `req:*` verdicts across runs):
+On outrun runners (Linux and macOS), `https://cache.outrun.sh` and repo/tier-scoped authentication
+are provisioned automatically by the runner sidecar — **no `OUTRUN_CACHE_URL` and no `id-token: write`
+required**. (Add `permissions: id-token: write` only if the same workflow also runs on GitHub-hosted
+runners; set `OUTRUN_CACHE_URL=""` to opt out of remote caching.)
 
 ```yaml
-permissions:
-  id-token: write
-  contents: read
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@v7
   - uses: arkadia-so/outrun@v1
   - run: reqfile check --changed
-    env:
-      OUTRUN_CACHE_URL: https://cache.outrun.sh
 ```
 
 ## Standalone file-grain test caching (without Reqfile)
 
-In any Bun/Vitest workspace repository — with no `outrun.json`, no Turbo, and no Reqfile — call
-`outrun executor run` directly after `uses: arkadia-so/outrun@v1`:
+In any Bun/Node/pnpm/npm/yarn Vitest repository — with no `outrun.json`, no Turbo, and no Reqfile —
+call `outrun executor run` directly after `uses: arkadia-so/outrun@v1`:
 
 ```yaml
-permissions:
-  id-token: write
-  contents: read
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@v7
   - uses: arkadia-so/outrun@v1
-  - run: |
-      printf '{"layer":"ci","units":["@acme/web#test","@acme/web#typecheck"]}\n' | outrun executor run
-    env:
-      OUTRUN_CACHE_URL: https://cache.outrun.sh
+  - run: outrun executor run '//#test'
+  # or specific workspace units:
+  # - run: outrun executor run '@acme/web#test' '@acme/web#typecheck'
 ```
 
 outrun hashes every Vitest test file individually via its static `ImportGraph` closure (plus a dynamic-read
 soundness guard and shadow eBPF `outrun-trace` read-set narrowing on Linux runners), replays passing
-verdicts from local and remote caches, and executes only the test files affected by the diff.
+verdicts from local and remote caches (`https://cache.outrun.sh`), and executes only the test files
+affected by the diff. Without positional unit arguments, `outrun executor expand|run` keeps the 2-verb
+JSONL stdin/stdout contract for Reqfile.
 
 ## For an agent
 

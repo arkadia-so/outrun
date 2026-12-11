@@ -500,10 +500,32 @@ const tierCommand = Command.make("tier").pipe(
 const executorCommand = Command.make(
   "executor",
   {
-    verb: Argument.String("verb").pipe(Argument.withDescription("Reqfile executor verb: expand or run (JSON on stdin, JSONL on stdout)")),
+    verb: Argument.String("verb").pipe(Argument.withDescription("Reqfile executor verb: expand or run (JSON on stdin, or pass units/tasks as arguments)")),
+    units: Argument.String("units").pipe(
+      Argument.withDescription("Optional units for `run` (e.g. `//#test`) or tasks for `expand` (e.g. `test`), skipping stdin JSON"),
+      Argument.atLeast(0),
+    ),
   },
-  ({ verb }) =>
+  ({ verb, units }) =>
     Effect.gen(function* () {
+      if (verb === "run" && units.length > 0) {
+        const verdicts = yield* executorRun({ layer: "ci", units }, process.cwd(), env);
+        let failed = 0;
+        for (const v of verdicts) {
+          yield* Console.log(JSON.stringify(v));
+          if (v.status !== "pass") {
+            failed++;
+            if (v.log) yield* Console.error(v.log);
+          }
+        }
+        if (failed > 0) return yield* new TestsFailed({ count: failed });
+        return;
+      }
+      if (verb === "expand" && units.length > 0) {
+        const expanded = yield* executorExpand({ tasks: units }, process.cwd(), env);
+        for (const u of expanded) yield* Console.log(JSON.stringify(u));
+        return;
+      }
       const raw = yield* Effect.tryPromise({
         try: () => Bun.stdin.text(),
         catch: (e) => new FileFailed({ message: `stdin: ${e instanceof Error ? e.message : String(e)}` }),
@@ -511,8 +533,8 @@ const executorCommand = Command.make(
       const trimmed = raw.trim();
       if (verb === "expand") {
         const req = (trimmed ? JSON.parse(trimmed) : { tasks: [] }) as ExpandRequest;
-        const units = yield* executorExpand(req, process.cwd(), env);
-        for (const u of units) yield* Console.log(JSON.stringify(u));
+        const expanded = yield* executorExpand(req, process.cwd(), env);
+        for (const u of expanded) yield* Console.log(JSON.stringify(u));
         return;
       }
       if (verb === "run") {
@@ -523,7 +545,7 @@ const executorCommand = Command.make(
       }
       return yield* Effect.fail(new UsageInvalid({ message: `unknown executor verb "${verb}": expected "expand" or "run"` }));
     }),
-).pipe(Command.withDescription("Reqfile external executor (expand + run JSONL contract) with test-file-grain verdict caching"));
+).pipe(Command.withDescription("Reqfile external executor (expand + run JSONL contract, or direct CLI units) with test-file-grain verdict caching"));
 
 const outrun = Command.make("outrun").pipe(
   Command.withDescription(
